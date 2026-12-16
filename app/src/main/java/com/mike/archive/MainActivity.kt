@@ -40,6 +40,15 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.painterResource
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import coil.compose.AsyncImage
 import java.io.File
 import java.text.SimpleDateFormat
@@ -73,10 +82,12 @@ fun AppRoot(mode: ThemeMode, setMode: (ThemeMode) -> Unit) {
     val p = LocalPal.current
     var tab by remember { mutableIntStateOf(0) }
     var chat by remember { mutableStateOf<String?>(null) }
+    var splash by rememberSaveable { mutableStateOf(true) }
+    LaunchedEffect(Unit) { delay(3000); splash = false }
     BackHandler(enabled = chat != null) { chat = null }
     val labels = listOf("Messages", "Médias", "Réglages")
     val c = chat
-    Column(Modifier.fillMaxSize().background(p.header).statusBarsPadding()) {
+    if (splash) Splash() else Column(Modifier.fillMaxSize().background(p.header).statusBarsPadding()) {
         Header(
             title = c ?: if (tab == 0) "Messages captés" else labels[tab],
             sub = "Tout reste sur ce téléphone",
@@ -136,7 +147,10 @@ fun Tag(t: String) {
 
 @Composable
 fun MessagesTab(onOpen: (String) -> Unit) {
+    val p = LocalPal.current
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var toDelete by remember { mutableStateOf<String?>(null) }
     val flow = remember { Db.get(ctx).dao().all() }
     val all by flow.collectAsState(emptyList())
     var q by remember { mutableStateOf("") }
@@ -155,15 +169,24 @@ fun MessagesTab(onOpen: (String) -> Unit) {
             Chip("Tous", !onlyDel) { onlyDel = false }
             Chip("Supprimés", onlyDel) { onlyDel = true }
         }
-        LazyColumn { items(groups) { g -> ConvRow(g, onOpen) } }
+        Text("Appui long sur une discussion pour la supprimer", color = p.muted, fontSize = 12.sp, modifier = Modifier.padding(20.dp, 8.dp))
+        LazyColumn { items(groups) { g -> ConvRow(g, onOpen) { toDelete = it } } }
+    }
+    toDelete?.let { s ->
+        Confirm(
+            "Supprimer la discussion avec $s ? Les copies seront effacées de l’app (pas de WhatsApp).",
+            { scope.launch { Db.get(ctx).dao().deleteChat(s) }; toDelete = null },
+            { toDelete = null }
+        )
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ConvRow(g: List<Msg>, onOpen: (String) -> Unit) {
+fun ConvRow(g: List<Msg>, onOpen: (String) -> Unit, onLong: (String) -> Unit) {
     val p = LocalPal.current
     val last = g[0]
-    Row(Modifier.fillMaxWidth().clickable { onOpen(last.sender) }.padding(20.dp, 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().combinedClickable(onLongClick = { onLong(last.sender) }) { onOpen(last.sender) }.padding(20.dp, 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(44.dp).clip(CircleShape).background(p.border), contentAlignment = Alignment.Center) {
             Text(last.sender.take(1).uppercase(), color = p.text, fontWeight = FontWeight.Bold)
         }
@@ -179,17 +202,20 @@ fun ConvRow(g: List<Msg>, onOpen: (String) -> Unit) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(sender: String) {
     val p = LocalPal.current
     val ctx = LocalContext.current
     val flow = remember(sender) { Db.get(ctx).dao().chat(sender) }
     val msgs by flow.collectAsState(emptyList())
+    val scope = rememberCoroutineScope()
+    var del by remember { mutableStateOf<Msg?>(null) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         items(msgs) { m ->
             val d = m.deleted
             val shape = RoundedCornerShape(16.dp)
-            Column(Modifier.widthIn(max = 280.dp).clip(shape).background(if (d) p.delBg else p.card).border(1.dp, p.border, shape).padding(12.dp, 10.dp)) {
+            Column(Modifier.widthIn(max = 280.dp).clip(shape).background(if (d) p.delBg else p.card).border(1.dp, p.border, shape).combinedClickable(onLongClick = { del = m }) { }.padding(12.dp, 10.dp)) {
                 Text(m.text, color = if (d) p.delText else p.text, fontSize = 14.sp)
                 Text(
                     if (d) "Supprimé par l’expéditeur · ${fmt(m.time)}" else fmt(m.time),
@@ -199,8 +225,12 @@ fun ChatScreen(sender: String) {
             }
         }
     }
+    del?.let { m ->
+        Confirm("Supprimer ce message de l’app ?", { scope.launch { Db.get(ctx).dao().deleteMsg(m.id) }; del = null }, { del = null })
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MediaTab() {
     val p = LocalPal.current
@@ -208,7 +238,9 @@ fun MediaTab() {
     val types = listOf("photos" to "Photos", "videos" to "Vidéos", "vocaux" to "Vocaux", "documents" to "Documents")
     var type by remember { mutableStateOf("photos") }
     var open by remember { mutableStateOf<File?>(null) }
-    val files = remember(type, open) {
+    var toDel by remember { mutableStateOf<File?>(null) }
+    var tick by remember { mutableIntStateOf(0) }
+    val files = remember(type, open, tick) {
         Archive.dir(ctx, type).listFiles()?.sortedByDescending { it.lastModified() } ?: emptyList()
     }
     Column {
@@ -223,21 +255,24 @@ fun MediaTab() {
                 horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 gridItems(files) { f ->
-                    Box(Modifier.aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(p.card).clickable { open = f }, contentAlignment = Alignment.Center) {
+                    Box(Modifier.aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(p.card).combinedClickable(onLongClick = { toDel = f }) { open = f }, contentAlignment = Alignment.Center) {
                         if (type == "photos") AsyncImage(model = f, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                         else Text("▶", color = p.accent, fontSize = 28.sp)
                     }
                 }
             }
         } else {
-            LazyColumn { items(files) { f -> FileRow(f, type == "vocaux") } }
+            LazyColumn { items(files) { f -> FileRow(f, type == "vocaux") { toDel = f } } }
         }
     }
-    open?.let { f -> Viewer(f, type) { open = null } }
+    open?.let { f -> Viewer(f, type, { toDel = f }) { open = null } }
+    toDel?.let { f ->
+        Confirm("Supprimer ${f.name} ?", { f.delete(); toDel = null; open = null; tick++ }, { toDel = null })
+    }
 }
 
 @Composable
-fun Viewer(f: File, type: String, close: () -> Unit) {
+fun Viewer(f: File, type: String, onDelete: () -> Unit, close: () -> Unit) {
     Dialog(onDismissRequest = close) {
         Box(Modifier.fillMaxWidth().heightIn(max = 600.dp).clip(RoundedCornerShape(16.dp)).background(Color.Black)) {
             if (type == "photos") {
@@ -254,17 +289,21 @@ fun Viewer(f: File, type: String, close: () -> Unit) {
                     modifier = Modifier.fillMaxWidth().height(320.dp)
                 )
             }
+            TextButton(onClick = onDelete, modifier = Modifier.align(Alignment.TopEnd).background(Color(0x99000000))) {
+                Text("Supprimer", color = Color.White)
+            }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun FileRow(f: File, audio: Boolean) {
+fun FileRow(f: File, audio: Boolean, onLong: () -> Unit) {
     val p = LocalPal.current
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
     DisposableEffect(Unit) { onDispose { player?.release() } }
     Row(
-        Modifier.fillMaxWidth().clickable {
+        Modifier.fillMaxWidth().combinedClickable(onLongClick = onLong) {
             if (audio) {
                 val wasPlaying = player != null
                 player?.release(); player = null
@@ -320,6 +359,10 @@ fun SettingsTab(mode: ThemeMode, setMode: (ThemeMode) -> Unit) {
                 ThemeMode.values().forEach { m -> Chip(m.label, m == mode) { setMode(m) } }
             }
         }
+        Text(
+            "Archive Messages · créé par MIKE MG", color = p.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp)
+        )
     }
 }
 
@@ -334,5 +377,38 @@ fun Perm(t: String, s: String, ok: Boolean, act: () -> Unit) {
         }
         if (ok) Text("Activé", color = p.accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
         else Button(onClick = act, colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent)) { Text("Activer") }
+    }
+}
+
+@Composable
+fun Confirm(msg: String, ok: () -> Unit, cancel: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = cancel,
+        title = { Text("Supprimer ?") },
+        text = { Text(msg) },
+        confirmButton = { TextButton(onClick = ok) { Text("Supprimer") } },
+        dismissButton = { TextButton(onClick = cancel) { Text("Annuler") } }
+    )
+}
+
+@Composable
+fun Splash() {
+    var go by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { go = true }
+    val scale by animateFloatAsState(if (go) 1f else 0.5f, tween(1000, easing = FastOutSlowInEasing), label = "scale")
+    val a1 by animateFloatAsState(if (go) 1f else 0f, tween(900), label = "a1")
+    val a2 by animateFloatAsState(if (go) 1f else 0f, tween(800, delayMillis = 1100), label = "a2")
+    Box(Modifier.fillMaxSize().background(Color(0xFF14213D)), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Image(
+                painterResource(R.drawable.ic_launcher_foreground), contentDescription = null,
+                modifier = Modifier.size(180.dp).graphicsLayer { scaleX = scale; scaleY = scale; alpha = a1 }
+            )
+            Text("Archive Messages", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.alpha(a2))
+        }
+        Text(
+            "MIKE MG", color = Color(0xFFFF8A4C), fontSize = 14.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp,
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 32.dp).alpha(a2)
+        )
     }
 }
