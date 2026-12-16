@@ -1,6 +1,9 @@
 package com.mike.archive
 
+import android.Manifest
 import android.app.Notification
+import android.content.pm.PackageManager
+import android.os.Build
 import android.content.Context
 import android.os.Environment
 import android.os.FileObserver
@@ -53,12 +56,17 @@ class WaListener : NotificationListenerService() {
 }
 
 object Archive {
+    fun hasFileAccess(c: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
+        else c.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+
     fun dir(c: Context, type: String): File =
         File(c.getExternalFilesDir(null), "archive/$type").apply { mkdirs() }
 }
 
 class MediaWatcher(private val ctx: Context) {
-    private val root = File(Environment.getExternalStorageDirectory(), "Android/media/com.whatsapp/WhatsApp/Media")
+    private val roots = listOf("Android/media/com.whatsapp/WhatsApp/Media", "WhatsApp/Media")
+        .map { File(Environment.getExternalStorageDirectory(), it) }
     private val types = mapOf(
         "WhatsApp Images" to "photos",
         "WhatsApp Video" to "videos",
@@ -68,16 +76,16 @@ class MediaWatcher(private val ctx: Context) {
     private val observers = mutableListOf<FileObserver>()
 
     fun start() {
-        if (!Environment.isExternalStorageManager()) return
-        types.forEach { (folder, type) ->
+        if (!Archive.hasFileAccess(ctx)) return
+        roots.forEach { root -> types.forEach { (folder, type) ->
             val base = File(root, folder)
             val subs = base.listFiles { f -> f.isDirectory && f.name != "Sent" }?.toList() ?: emptyList()
             (listOf(base) + subs).filter { it.exists() }.forEach { watch(it, type) }
-        }
+        } }
     }
 
     private fun watch(dir: File, type: String) {
-        val o = object : FileObserver(dir, CLOSE_WRITE or MOVED_TO) {
+        val o = object : FileObserver(dir.path, CLOSE_WRITE or MOVED_TO) {
             override fun onEvent(event: Int, path: String?) {
                 val f = File(dir, path ?: return)
                 if (f.isFile) runCatching { f.copyTo(File(Archive.dir(ctx, type), f.name), overwrite = true) }

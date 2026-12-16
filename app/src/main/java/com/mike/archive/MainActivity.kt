@@ -3,6 +3,7 @@ package com.mike.archive
 import android.content.Intent
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.PowerManager
@@ -297,7 +298,7 @@ fun SettingsTab(mode: ThemeMode, setMode: (ThemeMode) -> Unit) {
         onDispose { owner.lifecycle.removeObserver(o) }
     }
     val notif = remember(tick) { NotificationManagerCompat.getEnabledListenerPackages(ctx).contains(ctx.packageName) }
-    val files = remember(tick) { Environment.isExternalStorageManager() }
+    val files = remember(tick) { Archive.hasFileAccess(ctx) }
     val battery = remember(tick) { ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName) }
     val uri = Uri.parse("package:${ctx.packageName}")
     Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -305,7 +306,9 @@ fun SettingsTab(mode: ThemeMode, setMode: (ThemeMode) -> Unit) {
             ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         }
         Perm("Accès aux fichiers", "Pour copier photos, vidéos et vocaux", files) {
-            ctx.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, uri))
+            val i = if (Build.VERSION.SDK_INT >= 30) Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, uri)
+            else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri)
+            ctx.startActivity(i)
         }
         Perm("Batterie", "Empêche Android d’arrêter l’app", battery) {
             ctx.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, uri))
