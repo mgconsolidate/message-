@@ -57,6 +57,7 @@ class WaListener : NotificationListenerService() {
             }
             if (last != null && last.text == text && sbn.postTime - last.time < 60_000) return@launch
             dao.insert(Msg(sender = title, text = text, time = sbn.postTime, app = app))
+            Matcher.link(this@WaListener)
         }
     }
 }
@@ -80,6 +81,7 @@ class MediaWatcher(private val ctx: Context) {
         "WhatsApp Documents" to "documents"
     )
     private val observers = mutableListOf<FileObserver>()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun start() {
         if (!Archive.hasFileAccess(ctx)) return
@@ -94,7 +96,10 @@ class MediaWatcher(private val ctx: Context) {
         val o = object : FileObserver(dir.path, CLOSE_WRITE or MOVED_TO) {
             override fun onEvent(event: Int, path: String?) {
                 val f = File(dir, path ?: return)
-                if (f.isFile) runCatching { f.copyTo(File(Archive.dir(ctx, type), f.name), overwrite = true) }
+                if (f.isFile) {
+                    val ok = runCatching { f.copyTo(File(Archive.dir(ctx, type), f.name), overwrite = true) }.isSuccess
+                    if (ok) scope.launch { Matcher.link(ctx) }
+                }
             }
         }
         o.startWatching()
@@ -104,5 +109,6 @@ class MediaWatcher(private val ctx: Context) {
     fun stop() {
         observers.forEach { it.stopWatching() }
         observers.clear()
+        scope.cancel()
     }
 }

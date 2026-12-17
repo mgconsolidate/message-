@@ -263,7 +263,14 @@ fun MessagesTab(onOpen: (ChatKey) -> Unit) {
     toDelete?.let { k ->
         Confirm(
             "Supprimer la discussion avec ${k.sender} (${netLabel(k.app)}) ? Les copies seront effacées de l’app, pas de l’application d’origine.",
-            { scope.launch { Db.get(ctx).dao().deleteChat(k.app, k.sender) }; toDelete = null },
+            {
+                scope.launch {
+                    val d = Db.get(ctx).dao()
+                    d.mediaOf(k.app, k.sender).forEach { File(it).delete() }
+                    d.deleteChat(k.app, k.sender)
+                }
+                toDelete = null
+            },
             { toDelete = null }
         )
     }
@@ -304,22 +311,70 @@ fun ChatScreen(key: ChatKey) {
     val msgs by flow.collectAsState(emptyList())
     val scope = rememberCoroutineScope()
     var del by remember { mutableStateOf<Msg?>(null) }
+    var viewing by remember { mutableStateOf<File?>(null) }
+    var delFile by remember { mutableStateOf<File?>(null) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         items(msgs) { m ->
             val d = m.deleted
+            val file = m.media?.let { File(it) }?.takeIf { it.exists() }
+            val kind = file?.parentFile?.name
             val shape = RoundedCornerShape(16.dp)
             Column(Modifier.widthIn(max = 280.dp).clip(shape).background(if (d) p.delBg else p.card).border(1.dp, p.border, shape).combinedClickable(onLongClick = { del = m }) { }.padding(12.dp, 10.dp)) {
-                Text(m.text, color = if (d) p.delText else p.text, fontSize = 14.sp)
+                when {
+                    file != null && kind == "photos" -> AsyncImage(
+                        model = file, contentDescription = "Photo reçue", contentScale = ContentScale.Crop,
+                        modifier = Modifier.width(220.dp).heightIn(max = 280.dp).clip(RoundedCornerShape(10.dp)).clickable { viewing = file }
+                    )
+                    file != null && kind == "videos" -> Box(
+                        Modifier.width(220.dp).height(140.dp).clip(RoundedCornerShape(10.dp)).background(p.border).clickable { viewing = file },
+                        contentAlignment = Alignment.Center
+                    ) { Text("▶  Vidéo", color = p.text, fontWeight = FontWeight.SemiBold) }
+                    file != null && kind == "vocaux" -> AudioBubble(file)
+                    file != null -> Text("Document : ${file.name}", color = p.text, fontSize = 14.sp)
+                    else -> Text(m.text, color = if (d) p.delText else p.text, fontSize = 14.sp)
+                }
                 Text(
                     if (d) "Supprimé par l’expéditeur · ${fmt(m.time)}" else fmt(m.time),
                     color = if (d) p.delText else p.muted, fontSize = 11.sp,
-                    fontWeight = if (d) FontWeight.SemiBold else FontWeight.Normal
+                    fontWeight = if (d) FontWeight.SemiBold else FontWeight.Normal,
+                    modifier = Modifier.padding(top = 4.dp)
                 )
             }
         }
     }
+    viewing?.let { f -> Viewer(f, f.parentFile?.name ?: "photos", { delFile = f }) { viewing = null } }
+    delFile?.let { f -> Confirm("Supprimer ce fichier ?", { f.delete(); delFile = null; viewing = null }, { delFile = null }) }
     del?.let { m ->
-        Confirm("Supprimer ce message de l’app ?", { scope.launch { Db.get(ctx).dao().deleteMsg(m.id) }; del = null }, { del = null })
+        Confirm(
+            "Supprimer ce message de l’app ?",
+            { scope.launch { m.media?.let { File(it).delete() }; Db.get(ctx).dao().deleteMsg(m.id) }; del = null },
+            { del = null }
+        )
+    }
+}
+
+@Composable
+fun AudioBubble(f: File) {
+    val p = LocalPal.current
+    var player by remember { mutableStateOf<MediaPlayer?>(null) }
+    DisposableEffect(Unit) { onDispose { player?.release() } }
+    Row(
+        Modifier.clickable {
+            val wasPlaying = player != null
+            player?.release(); player = null
+            if (!wasPlaying) {
+                player = runCatching {
+                    MediaPlayer().apply {
+                        setDataSource(f.path); prepare(); start()
+                        setOnCompletionListener { mp -> mp.release(); player = null }
+                    }
+                }.getOrNull()
+            }
+        },
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(if (player != null) "■" else "▶", color = p.accent, fontSize = 22.sp, modifier = Modifier.width(32.dp))
+        Text("Message vocal", color = p.text, fontSize = 14.sp)
     }
 }
 
