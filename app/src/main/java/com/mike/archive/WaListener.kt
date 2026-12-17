@@ -15,8 +15,14 @@ import java.io.File
 class WaListener : NotificationListenerService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var watcher: MediaWatcher? = null
-    private val apps = setOf("com.whatsapp", "com.whatsapp.w4b")
-    private val deletedRx = Regex("a été supprimé|was deleted", RegexOption.IGNORE_CASE)
+    private val apps = mapOf(
+        "com.whatsapp" to "whatsapp",
+        "com.whatsapp.w4b" to "business",
+        "com.facebook.orca" to "facebook",   // Messenger
+        "com.facebook.mlite" to "facebook"   // Messenger Lite
+    )
+    private val skipTitles = setOf("WhatsApp", "WhatsApp Business", "Messenger", "Facebook")
+    private val deletedRx = Regex("a été supprimé|was deleted|unsent a message|a annulé l.envoi|removed a message", RegexOption.IGNORE_CASE)
     private val countRx = Regex("^\\d+ (nouveaux? messages?|new messages?)", RegexOption.IGNORE_CASE)
 
     override fun onListenerConnected() {
@@ -35,22 +41,22 @@ class WaListener : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        if (sbn.packageName !in apps) return
+        val app = apps[sbn.packageName] ?: return
         val n = sbn.notification
-        if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+        if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0 || (n.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
         val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return
         val text = n.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: return
-        if (title == "WhatsApp" || countRx.containsMatchIn(text)) return
+        if (title in skipTitles || countRx.containsMatchIn(text)) return
         scope.launch {
             val dao = Db.get(this@WaListener).dao()
-            val last = dao.lastFrom(title)
+            val last = dao.lastFrom(app, title)
             if (deletedRx.containsMatchIn(text)) {
-                // WhatsApp remplace le texte par "message supprimé" : on marque le dernier message du contact
+                // Le texte est remplacé par "message supprimé" : on marque le dernier message du contact
                 if (last != null) dao.markDeleted(last.id)
                 return@launch
             }
             if (last != null && last.text == text && sbn.postTime - last.time < 60_000) return@launch
-            dao.insert(Msg(sender = title, text = text, time = sbn.postTime))
+            dao.insert(Msg(sender = title, text = text, time = sbn.postTime, app = app))
         }
     }
 }

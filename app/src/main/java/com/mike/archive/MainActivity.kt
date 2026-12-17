@@ -49,17 +49,31 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import coil.compose.AsyncImage
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
+    private val prefs by lazy { getSharedPreferences("prefs", MODE_PRIVATE) }
+    private var lockOn by mutableStateOf(false)
+    private var locked by mutableStateOf(false)
+    private var stoppedAt = 0L
+    private val authTypes = BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val prefs = getSharedPreferences("prefs", MODE_PRIVATE)
+        lockOn = prefs.getBoolean("lock", false)
+        locked = lockOn
+        applySecure()
         setContent {
             var mode by remember {
                 mutableStateOf(runCatching { ThemeMode.valueOf(prefs.getString("theme", "SYSTEM")!!) }.getOrDefault(ThemeMode.SYSTEM))
@@ -70,26 +84,72 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
             }
             val setMode: (ThemeMode) -> Unit = { mode = it; prefs.edit().putString("theme", it.name).apply() }
-            CompositionLocalProvider(LocalPal provides if (dark) DarkPal else LightPal) { AppRoot(mode, setMode) }
+            CompositionLocalProvider(LocalPal provides if (dark) DarkPal else LightPal) {
+                AppRoot(
+                    mode, setMode,
+                    locked = locked,
+                    onUnlock = { authenticate(false) { locked = false; stoppedAt = 0 } },
+                    lockOn = lockOn,
+                    onToggleLock = { on -> authenticate(true) { prefs.edit().putBoolean("lock", on).apply(); lockOn = on; applySecure() } }
+                )
+            }
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        stoppedAt = System.currentTimeMillis()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // Reverrouille si l'app est restée plus de 10 s en arrière-plan
+        if (lockOn && stoppedAt > 0 && System.currentTimeMillis() - stoppedAt > 10_000) locked = true
+    }
+
+    private fun applySecure() {
+        if (lockOn) window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+
+    /** strict = true : changement du réglage (refusé si le téléphone n'a aucun verrouillage d'écran). */
+    private fun authenticate(strict: Boolean, onOk: () -> Unit) {
+        if (BiometricManager.from(this).canAuthenticate(authTypes) != BiometricManager.BIOMETRIC_SUCCESS) {
+            if (strict) Toast.makeText(this, "Active d’abord un verrouillage d’écran (code, schéma ou empreinte) dans les réglages du téléphone", Toast.LENGTH_LONG).show()
+            else onOk()
+            return
+        }
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Archive Messages")
+            .setSubtitle("Confirme que c’est bien toi")
+            .setAllowedAuthenticators(authTypes)
+            .build()
+        BiometricPrompt(this, ContextCompat.getMainExecutor(this), object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) { onOk() }
+        }).authenticate(info)
     }
 }
 
 fun fmt(t: Long): String = SimpleDateFormat("HH:mm dd/MM", Locale.getDefault()).format(Date(t))
 
 @Composable
-fun AppRoot(mode: ThemeMode, setMode: (ThemeMode) -> Unit) {
+fun AppRoot(
+    mode: ThemeMode, setMode: (ThemeMode) -> Unit,
+    locked: Boolean, onUnlock: () -> Unit,
+    lockOn: Boolean, onToggleLock: (Boolean) -> Unit
+) {
     val p = LocalPal.current
     var tab by remember { mutableIntStateOf(0) }
-    var chat by remember { mutableStateOf<String?>(null) }
+    var chat by remember { mutableStateOf<ChatKey?>(null) }
     var splash by rememberSaveable { mutableStateOf(true) }
     LaunchedEffect(Unit) { delay(3000); splash = false }
     BackHandler(enabled = chat != null) { chat = null }
     val labels = listOf("Messages", "Médias", "Réglages")
     val c = chat
-    if (splash) Splash() else Column(Modifier.fillMaxSize().background(p.header).statusBarsPadding()) {
+    if (!splash && !locked) AutoUpdateDialog()
+    if (splash) Splash() else if (locked) LockScreen(onUnlock) else Column(Modifier.fillMaxSize().background(p.header).statusBarsPadding()) {
         Header(
-            title = c ?: if (tab == 0) "Messages captés" else labels[tab],
+            title = c?.sender ?: if (tab == 0) "Messages captés" else labels[tab],
             sub = "Tout reste sur ce téléphone",
             mode = mode, setMode = setMode,
             back = if (c != null) ({ chat = null }) else null
@@ -99,7 +159,7 @@ fun AppRoot(mode: ThemeMode, setMode: (ThemeMode) -> Unit) {
                 c != null -> ChatScreen(c)
                 tab == 0 -> MessagesTab { chat = it }
                 tab == 1 -> MediaTab()
-                else -> SettingsTab(mode, setMode)
+                else -> SettingsTab(mode, setMode, lockOn, onToggleLock)
             }
         }
         Row(Modifier.fillMaxWidth().background(p.card).navigationBarsPadding().height(64.dp)) {
@@ -145,17 +205,26 @@ fun Tag(t: String) {
         modifier = Modifier.padding(top = 6.dp).clip(RoundedCornerShape(6.dp)).background(p.delBg).padding(8.dp, 2.dp))
 }
 
+data class ChatKey(val app: String, val sender: String)
+
+fun netLabel(app: String) = when (app) {
+    "business" -> "WhatsApp Business"
+    "facebook" -> "Facebook"
+    else -> "WhatsApp"
+}
+
 @Composable
-fun MessagesTab(onOpen: (String) -> Unit) {
+fun MessagesTab(onOpen: (ChatKey) -> Unit) {
     val p = LocalPal.current
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var toDelete by remember { mutableStateOf<String?>(null) }
+    var toDelete by remember { mutableStateOf<ChatKey?>(null) }
     val flow = remember { Db.get(ctx).dao().all() }
     val all by flow.collectAsState(emptyList())
     var q by remember { mutableStateOf("") }
+    var net by remember { mutableStateOf<String?>(null) }
     var onlyDel by remember { mutableStateOf(false) }
-    val groups = all.groupBy { it.sender }.values.filter { g ->
+    val groups = all.filter { net == null || it.app == net }.groupBy { ChatKey(it.app, it.sender) }.values.filter { g ->
         (!onlyDel || g.any { it.deleted }) &&
             (q.isBlank() || g[0].sender.contains(q, true) || g.any { it.text.contains(q, true) })
     }
@@ -165,17 +234,20 @@ fun MessagesTab(onOpen: (String) -> Unit) {
             placeholder = { Text("Rechercher un contact ou un mot") },
             modifier = Modifier.fillMaxWidth().padding(20.dp, 16.dp, 20.dp, 8.dp)
         )
-        Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Chip("Tous", !onlyDel) { onlyDel = false }
-            Chip("Supprimés", onlyDel) { onlyDel = true }
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Chip("Tous (${all.size})", net == null) { net = null }
+            listOf("whatsapp", "business", "facebook").forEach { a ->
+                Chip("${netLabel(a)} (${all.count { it.app == a }})", net == a) { net = a }
+            }
+            Chip("Supprimés", onlyDel) { onlyDel = !onlyDel }
         }
         Text("Appui long sur une discussion pour la supprimer", color = p.muted, fontSize = 12.sp, modifier = Modifier.padding(20.dp, 8.dp))
         LazyColumn { items(groups) { g -> ConvRow(g, onOpen) { toDelete = it } } }
     }
-    toDelete?.let { s ->
+    toDelete?.let { k ->
         Confirm(
-            "Supprimer la discussion avec $s ? Les copies seront effacées de l’app (pas de WhatsApp).",
-            { scope.launch { Db.get(ctx).dao().deleteChat(s) }; toDelete = null },
+            "Supprimer la discussion avec ${k.sender} (${netLabel(k.app)}) ? Les copies seront effacées de l’app, pas de l’application d’origine.",
+            { scope.launch { Db.get(ctx).dao().deleteChat(k.app, k.sender) }; toDelete = null },
             { toDelete = null }
         )
     }
@@ -183,10 +255,14 @@ fun MessagesTab(onOpen: (String) -> Unit) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ConvRow(g: List<Msg>, onOpen: (String) -> Unit, onLong: (String) -> Unit) {
+fun ConvRow(g: List<Msg>, onOpen: (ChatKey) -> Unit, onLong: (ChatKey) -> Unit) {
     val p = LocalPal.current
     val last = g[0]
-    Row(Modifier.fillMaxWidth().combinedClickable(onLongClick = { onLong(last.sender) }) { onOpen(last.sender) }.padding(20.dp, 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    val key = ChatKey(last.app, last.sender)
+    Row(
+        Modifier.fillMaxWidth().combinedClickable(onLongClick = { onLong(key) }) { onOpen(key) }.padding(20.dp, 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Box(Modifier.size(44.dp).clip(CircleShape).background(p.border), contentAlignment = Alignment.Center) {
             Text(last.sender.take(1).uppercase(), color = p.text, fontWeight = FontWeight.Bold)
         }
@@ -196,6 +272,7 @@ fun ConvRow(g: List<Msg>, onOpen: (String) -> Unit, onLong: (String) -> Unit) {
                 Text(last.sender, color = p.text, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.weight(1f))
                 Text(fmt(last.time), color = p.muted, fontSize = 12.sp)
             }
+            Text(netLabel(last.app), color = p.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             Text(last.text, color = p.muted, fontSize = 13.sp, maxLines = 1)
             if (g.any { it.deleted }) Tag("Supprimé")
         }
@@ -204,10 +281,10 @@ fun ConvRow(g: List<Msg>, onOpen: (String) -> Unit, onLong: (String) -> Unit) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ChatScreen(sender: String) {
+fun ChatScreen(key: ChatKey) {
     val p = LocalPal.current
     val ctx = LocalContext.current
-    val flow = remember(sender) { Db.get(ctx).dao().chat(sender) }
+    val flow = remember(key) { Db.get(ctx).dao().chat(key.app, key.sender) }
     val msgs by flow.collectAsState(emptyList())
     val scope = rememberCoroutineScope()
     var del by remember { mutableStateOf<Msg?>(null) }
@@ -326,7 +403,7 @@ fun FileRow(f: File, audio: Boolean, onLong: () -> Unit) {
 }
 
 @Composable
-fun SettingsTab(mode: ThemeMode, setMode: (ThemeMode) -> Unit) {
+fun SettingsTab(mode: ThemeMode, setMode: (ThemeMode) -> Unit, lockOn: Boolean, onToggleLock: (Boolean) -> Unit) {
     val p = LocalPal.current
     val ctx = LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
@@ -352,6 +429,8 @@ fun SettingsTab(mode: ThemeMode, setMode: (ThemeMode) -> Unit) {
         Perm("Batterie", "Empêche Android d’arrêter l’app", battery) {
             ctx.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, uri))
         }
+        LockCard(lockOn, onToggleLock)
+        UpdateSection()
         val shape = RoundedCornerShape(14.dp)
         Column(Modifier.fillMaxWidth().clip(shape).background(p.card).border(1.dp, p.border, shape).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Thème", color = p.text, fontWeight = FontWeight.SemiBold)
