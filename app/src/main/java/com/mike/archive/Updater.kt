@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
@@ -29,7 +30,10 @@ import java.net.URL
 data class UpdateInfo(val version: String, val url: String)
 
 object Updater {
-    fun repo(c: Context): String = c.getSharedPreferences("prefs", Context.MODE_PRIVATE).getString("repo", "") ?: ""
+    /** Dépôt GitHub qui publie les versions (fixe). */
+    const val REPO = "mgconsolidate/message-"
+    fun repo(c: Context): String = REPO
+    fun autoOn(c: Context): Boolean = c.getSharedPreferences("prefs", Context.MODE_PRIVATE).getBoolean("auto_update", true)
     fun localVersion(c: Context): String = c.packageManager.getPackageInfo(c.packageName, 0).versionName ?: "0"
 
     /** null = déjà à jour. Lève une exception si le dépôt ou le réseau est inaccessible. */
@@ -106,7 +110,6 @@ fun UpdateSection() {
     val p = LocalPal.current
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var repo by remember { mutableStateOf(Updater.repo(ctx)) }
     var status by remember { mutableStateOf("") }
     var info by remember { mutableStateOf<UpdateInfo?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -118,17 +121,21 @@ fun UpdateSection() {
     ) {
         Text("Mises à jour", color = p.text, fontWeight = FontWeight.SemiBold)
         Text("Version installée : ${Updater.localVersion(ctx)}", color = p.muted, fontSize = 12.sp)
-        OutlinedTextField(
-            value = repo,
-            onValueChange = {
-                repo = it
-                ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE).edit().putString("repo", it.trim()).apply()
-            },
-            singleLine = true,
-            label = { Text("Dépôt GitHub (compte/nom)") },
-            placeholder = { Text("mgconsolidate/nom-du-depot") },
-            modifier = Modifier.fillMaxWidth()
-        )
+        var auto by remember { mutableStateOf(Updater.autoOn(ctx)) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Vérification automatique", color = p.text, fontSize = 14.sp)
+                Text("Cherche une nouvelle version à chaque ouverture de l’app", color = p.muted, fontSize = 12.sp)
+            }
+            Switch(
+                checked = auto,
+                onCheckedChange = {
+                    auto = it
+                    ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE).edit().putBoolean("auto_update", it).apply()
+                },
+                colors = SwitchDefaults.colors(checkedTrackColor = p.accent, checkedThumbColor = p.onAccent)
+            )
+        }
         Button(
             enabled = !busy, colors = btn,
             onClick = {
@@ -168,7 +175,7 @@ fun AutoUpdateDialog() {
     var info by remember { mutableStateOf<UpdateInfo?>(null) }
     var msg by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
-        if (Updater.repo(ctx).contains("/")) info = runCatching { Updater.check(ctx) }.getOrNull()
+        if (Updater.autoOn(ctx)) info = runCatching { Updater.check(ctx) }.getOrNull()
     }
     info?.let { i ->
         AlertDialog(

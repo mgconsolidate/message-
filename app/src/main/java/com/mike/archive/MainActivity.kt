@@ -50,6 +50,7 @@ import androidx.compose.ui.res.painterResource
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import android.view.WindowManager
+import androidx.compose.ui.graphics.toArgb
 import android.widget.Toast
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -66,11 +67,16 @@ class MainActivity : FragmentActivity() {
     private var lockOn by mutableStateOf(false)
     private var locked by mutableStateOf(false)
     private var stoppedAt = 0L
+    private var look by mutableStateOf(DefaultLook)
     private val authTypes = BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        look = Look(
+            Color(prefs.getInt("look_accent", DefaultLook.accent.toArgb())),
+            Color(prefs.getInt("look_header", DefaultLook.header.toArgb()))
+        )
         lockOn = prefs.getBoolean("lock", false)
         locked = lockOn
         applySecure()
@@ -84,14 +90,22 @@ class MainActivity : FragmentActivity() {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
             }
             val setMode: (ThemeMode) -> Unit = { mode = it; prefs.edit().putString("theme", it.name).apply() }
-            CompositionLocalProvider(LocalPal provides if (dark) DarkPal else LightPal) {
-                AppRoot(
-                    mode, setMode,
-                    locked = locked,
-                    onUnlock = { authenticate(false) { locked = false; stoppedAt = 0 } },
-                    lockOn = lockOn,
-                    onToggleLock = { on -> authenticate(true) { prefs.edit().putBoolean("lock", on).apply(); lockOn = on; applySecure() } }
-                )
+            val pal = makePal(dark, look)
+            val setLook: (Look) -> Unit = {
+                look = it
+                prefs.edit().putInt("look_accent", it.accent.toArgb()).putInt("look_header", it.header.toArgb()).apply()
+            }
+            CompositionLocalProvider(LocalPal provides pal) {
+                AppTheme(pal, dark) {
+                    AppRoot(
+                        mode, setMode,
+                        locked = locked,
+                        onUnlock = { authenticate(false) { locked = false; stoppedAt = 0 } },
+                        lockOn = lockOn,
+                        onToggleLock = { on -> authenticate(true) { prefs.edit().putBoolean("lock", on).apply(); lockOn = on; applySecure() } },
+                        look = look, setLook = setLook
+                    )
+                }
             }
         }
     }
@@ -136,7 +150,8 @@ fun fmt(t: Long): String = SimpleDateFormat("HH:mm dd/MM", Locale.getDefault()).
 fun AppRoot(
     mode: ThemeMode, setMode: (ThemeMode) -> Unit,
     locked: Boolean, onUnlock: () -> Unit,
-    lockOn: Boolean, onToggleLock: (Boolean) -> Unit
+    lockOn: Boolean, onToggleLock: (Boolean) -> Unit,
+    look: Look, setLook: (Look) -> Unit
 ) {
     val p = LocalPal.current
     var tab by remember { mutableIntStateOf(0) }
@@ -159,7 +174,7 @@ fun AppRoot(
                 c != null -> ChatScreen(c)
                 tab == 0 -> MessagesTab { chat = it }
                 tab == 1 -> MediaTab()
-                else -> SettingsTab(mode, setMode, lockOn, onToggleLock)
+                else -> SettingsTab(mode, setMode, lockOn, onToggleLock, look, setLook)
             }
         }
         Row(Modifier.fillMaxWidth().background(p.card).navigationBarsPadding().height(64.dp)) {
@@ -232,6 +247,7 @@ fun MessagesTab(onOpen: (ChatKey) -> Unit) {
         OutlinedTextField(
             value = q, onValueChange = { q = it }, singleLine = true,
             placeholder = { Text("Rechercher un contact ou un mot") },
+            colors = fieldColors(p),
             modifier = Modifier.fillMaxWidth().padding(20.dp, 16.dp, 20.dp, 8.dp)
         )
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -403,7 +419,7 @@ fun FileRow(f: File, audio: Boolean, onLong: () -> Unit) {
 }
 
 @Composable
-fun SettingsTab(mode: ThemeMode, setMode: (ThemeMode) -> Unit, lockOn: Boolean, onToggleLock: (Boolean) -> Unit) {
+fun SettingsTab(mode: ThemeMode, setMode: (ThemeMode) -> Unit, lockOn: Boolean, onToggleLock: (Boolean) -> Unit, look: Look, setLook: (Look) -> Unit) {
     val p = LocalPal.current
     val ctx = LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
@@ -438,6 +454,7 @@ fun SettingsTab(mode: ThemeMode, setMode: (ThemeMode) -> Unit, lockOn: Boolean, 
                 ThemeMode.values().forEach { m -> Chip(m.label, m == mode) { setMode(m) } }
             }
         }
+        ColorCard(look, setLook)
         Text(
             "Archive Messages · créé par MIKE MG", color = p.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
             modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp)
@@ -472,12 +489,13 @@ fun Confirm(msg: String, ok: () -> Unit, cancel: () -> Unit) {
 
 @Composable
 fun Splash() {
+    val p = LocalPal.current
     var go by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { go = true }
     val scale by animateFloatAsState(if (go) 1f else 0.5f, tween(1000, easing = FastOutSlowInEasing), label = "scale")
     val a1 by animateFloatAsState(if (go) 1f else 0f, tween(900), label = "a1")
     val a2 by animateFloatAsState(if (go) 1f else 0f, tween(800, delayMillis = 1100), label = "a2")
-    Box(Modifier.fillMaxSize().background(Color(0xFF14213D)), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxSize().background(p.header), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Image(
                 painterResource(R.drawable.ic_launcher_foreground), contentDescription = null,
@@ -486,7 +504,7 @@ fun Splash() {
             Text("Archive Messages", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.alpha(a2))
         }
         Text(
-            "MIKE MG", color = Color(0xFFFF8A4C), fontSize = 14.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp,
+            "MIKE MG", color = p.accent, fontSize = 14.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp,
             modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 32.dp).alpha(a2)
         )
     }

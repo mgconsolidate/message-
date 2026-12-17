@@ -18,15 +18,16 @@ import androidx.compose.ui.unit.sp
 
 @Composable
 fun LockScreen(onUnlock: () -> Unit) {
+    val p = LocalPal.current
     LaunchedEffect(Unit) { onUnlock() }
-    Box(Modifier.fillMaxSize().background(Color(0xFF14213D)), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxSize().background(p.header), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Image(painterResource(R.drawable.ic_launcher_foreground), contentDescription = null, modifier = Modifier.size(140.dp))
             Text("Archive Messages", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             Text("Application verrouillée", color = Color(0xFFC9D1E4), fontSize = 14.sp)
             Button(
                 onClick = onUnlock,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF8A4C), contentColor = Color(0xFF14213D))
+                colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent)
             ) { Text("Déverrouiller", fontWeight = FontWeight.Bold) }
         }
     }
